@@ -1,0 +1,48 @@
+# Данные, задания, сабмиты и архивы
+data/
+Задание/
+submissions/
+*.zip
+*.csv
+
+# Веса моделей, чекпоинты, предсказания и временные файлы загрузки
+models/
+checkpoints/
+outputs/
+preds/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.ckpt
+*.onnx
+*.gguf
+*.part
+*.chunks.json
+
+# Внутренние и временные файлы
+AGENTS.md
+project_bundle*.txt
+
+# Python и окружения
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# IDE, секреты, логи, кэши и ОС
+.vscode/
+.idea/
+.env
+.ipynb_checkpoints/
+wandb/
+runs/
+logs/
+*.log
+.cache/
+.pytest_cache/
+.DS_Store
+Thumbs.db

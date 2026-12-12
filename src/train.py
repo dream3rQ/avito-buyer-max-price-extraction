@@ -503,9 +503,9 @@ def evaluate_ensemble_on_df(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_name", type=str, default="deepvk/RuModernBERT-base")
-    parser.add_argument("--data_dir", type=str, default="c:/Users/grish/ML/Avito_3/data")
-    parser.add_argument("--output_dir", type=str, default="c:/Users/grish/ML/Avito_3/models/rumodernbert_base_v1")
-    parser.add_argument("--preds_dir", type=str, default="c:/Users/grish/ML/Avito_3/preds")
+    parser.add_argument("--data_dir", type=str, default=str(Path(__file__).resolve().parents[1] / "data"))
+    parser.add_argument("--output_dir", type=str, default=str(Path(__file__).resolve().parents[1] / "models" / "rumodernbert_base_v1"))
+    parser.add_argument("--preds_dir", type=str, default=str(Path(__file__).resolve().parents[1] / "preds"))
     parser.add_argument("--folds", type=str, default="0,1,2,3,4")
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch_size", type=int, default=8)

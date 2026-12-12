@@ -21,7 +21,7 @@ from src.data_utils import deduplicate_train, format_dialogue_with_map
 from src.metrics import NONE_LABEL, VERTICALS, compute_macro_f1, compute_vertical_f1, load_csv_strict
 from src.train import apply_thresholds, compute_nested_oof_metrics, tune_thresholds_for_subset
 
-ROOT = Path("c:/Users/grish/ML/Avito_3")
+ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
 PREDS_DIR = ROOT / "preds"
 MODELS_DIR = ROOT / "models" / "rumodernbert_base_v1"

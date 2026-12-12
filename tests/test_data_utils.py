@@ -18,7 +18,7 @@ from src.data_utils import (
 )
 from src.metrics import NONE_LABEL, VERTICALS, load_csv_strict
 
-DATA_DIR = Path("c:/Users/grish/ML/Avito_3/data")
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 
 @pytest.fixture(scope="module")

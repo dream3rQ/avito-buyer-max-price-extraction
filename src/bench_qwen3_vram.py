@@ -93,8 +93,8 @@ def bench_eval_ctx2048(model_dir: str, oof_recs_2048: list[dict], max_batch_toke
 def main() -> None:
     from transformers import AutoTokenizer
 
-    model_dir = "c:/Users/grish/ML/Avito_3/models/base_qwen3_8b_4bit"
-    data_dir = Path("c:/Users/grish/ML/Avito_3/data")
+    model_dir = str(Path(__file__).resolve().parents[1] / "models" / "base_qwen3_8b_4bit")
+    data_dir = Path(__file__).resolve().parents[1] / "data"
 
     tok = AutoTokenizer.from_pretrained(model_dir)
     if tok.pad_token is None:

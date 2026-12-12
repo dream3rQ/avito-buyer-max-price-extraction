@@ -54,7 +54,7 @@ def patch_predictions(orig_df: pd.DataFrame, patch_df: pd.DataFrame) -> tuple[pd
 
 
 def main() -> None:
-    root = Path("c:/Users/grish/ML/Avito_3")
+    root = Path(__file__).resolve().parents[1]
     data_dir = root / "data"
     preds_dir = root / "preds"
     ctx_dir = preds_dir / "ctx2048"

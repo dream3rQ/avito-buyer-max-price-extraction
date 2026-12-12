@@ -687,10 +687,10 @@ def evaluate_val_only(fold: int, args: argparse.Namespace) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model_name", type=str, default="c:/Users/grish/ML/Avito_3/models/base_qwen25_7b_4bit")
-    parser.add_argument("--data_dir", type=str, default="c:/Users/grish/ML/Avito_3/data")
-    parser.add_argument("--output_dir", type=str, default="c:/Users/grish/ML/Avito_3/models/qwen25_7b_qlora_v1")
-    parser.add_argument("--preds_dir", type=str, default="c:/Users/grish/ML/Avito_3/preds")
+    parser.add_argument("--model_name", type=str, default="unsloth/Qwen2.5-7B-Instruct-bnb-4bit")
+    parser.add_argument("--data_dir", type=str, default=str(Path(__file__).resolve().parents[1] / "data"))
+    parser.add_argument("--output_dir", type=str, default=str(Path(__file__).resolve().parents[1] / "models" / "qwen25_7b_qlora_v1"))
+    parser.add_argument("--preds_dir", type=str, default=str(Path(__file__).resolve().parents[1] / "preds"))
     parser.add_argument("--fold", type=int, default=0)
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--batch_size", type=int, default=4)

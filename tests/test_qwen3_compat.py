@@ -9,7 +9,7 @@ import torch
 from src.llm_utils import build_chat_messages
 from src.train_qwen_qlora import get_none_first_token_ids, load_qwen_qlora_model
 
-MODEL_DIR = Path("c:/Users/grish/ML/Avito_3/models/base_qwen3_8b_4bit")
+MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "base_qwen3_8b_4bit"
 
 
 def test_qwen3_none_tokenization_and_special_tokens() -> None:

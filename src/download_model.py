@@ -129,5 +129,5 @@ if __name__ == "__main__":
     download_resumable(
         "unsloth/Qwen2.5-7B-Instruct-bnb-4bit",
         "model.safetensors",
-        Path("c:/Users/grish/ML/Avito_3/models/base_qwen25_7b_4bit"),
+        Path(__file__).resolve().parents[1] / "models" / "base_qwen25_7b_4bit",
     )

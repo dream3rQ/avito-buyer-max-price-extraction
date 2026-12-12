@@ -479,7 +479,7 @@ def train_lgb_stacker(
 
 
 def main() -> None:
-    root = Path("c:/Users/grish/ML/Avito_3")
+    root = Path(__file__).resolve().parents[1]
     data_dir = root / "data"
     preds_dir = root / "preds"
 

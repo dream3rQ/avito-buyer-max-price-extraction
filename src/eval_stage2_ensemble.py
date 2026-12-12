@@ -18,7 +18,7 @@ from src.data_utils import create_stratified_group_folds, deduplicate_train
 from src.metrics import NONE_LABEL, VERTICALS, compute_macro_f1, compute_vertical_f1, load_csv_strict
 from src.train import format_metrics_line
 
-ROOT = Path("c:/Users/grish/ML/Avito_3")
+ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
 PREDS_DIR = ROOT / "preds"
 BASE_QWEN_DIR = ROOT / "models" / "base_qwen25_7b_4bit"

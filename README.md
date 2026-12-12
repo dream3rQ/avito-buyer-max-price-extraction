@@ -100,8 +100,15 @@ $$
 **Оборудование:** обучение и инференс выполнялись локально на одной **NVIDIA RTX 5060 Ti 16GB** (`bf16`, Python 3.13).
 
 ### 1. Установка зависимостей
+
+Для стандартного окружения (CPU или CUDA 12.1–12.6):
 ```bash
 pip install -r requirements.txt
+```
+
+Для видеокарт NVIDIA RTX 50-й серии (Blackwell, CUDA 12.8+, на которой обучался проект):
+```bash
+pip install -r requirements-cu128.txt
 ```
 
 Положите исходные файлы датасета (`train.csv`, `val.csv`, `test.csv`) в папку `data/`.

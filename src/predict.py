@@ -1,4 +1,4 @@
-"""Fast standalone Stepik inference script (target runtime 1-3 min on ~3,350 chats)."""
+"""Fast standalone Stepik inference script for RuModernBERT (target runtime 1-3 min on ~3,350 chats)."""
 
 from __future__ import annotations
 
@@ -17,16 +17,35 @@ from src.metrics import load_csv_strict, save_submission, validate_submission
 from src.model import ModernBertPriceExtractor
 from src.train import decode_records_to_df, predict_logits_for_records, prepare_records
 
+DEFAULT_ROOT = Path(__file__).resolve().parents[1]
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fast inference for Avito Buyer Max Price Extraction")
-    parser.add_argument("--input", type=str, default="c:/Users/grish/ML/Avito_3/data/test.csv")
-    parser.add_argument("--output", type=str, default="c:/Users/grish/ML/Avito_3/answer.csv")
-    parser.add_argument("--model_dir", type=str, default="c:/Users/grish/ML/Avito_3/models/rumodernbert_base_v1")
+    parser.add_argument("--input", type=str, default=str(DEFAULT_ROOT / "data" / "test.csv"))
+    parser.add_argument("--output", type=str, default=str(DEFAULT_ROOT / "answer.csv"))
+    parser.add_argument("--model_dir", type=str, default=str(DEFAULT_ROOT / "models" / "rumodernbert_base_v1"))
     parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument("--expected_folds", type=int, default=5, help="Expected number of best_fold_*.pt checkpoints")
     parser.add_argument("--probs_out", type=str, default="", help="Optional path to save detailed predictions + probabilities")
-    parser.add_argument("--use_default_threshold", action="store_true", help="Ignore thresholds.json and use 0.0")
+    parser.add_argument(
+        "--use_saved_thresholds",
+        action="store_true",
+        help="Load per-vertical thresholds.json from model_dir (disabled by default; tau=0.0 generalizes better)",
+    )
+    parser.add_argument(
+        "--use_default_threshold",
+        action="store_true",
+        help="Deprecated no-op kept for CLI backwards compatibility (tau=0.0 is already the default)",
+    )
     return parser.parse_args()
+
+
+def _load_tokenizer(model_name: str):
+    try:
+        return AutoTokenizer.from_pretrained(model_name, local_files_only=True)
+    except Exception:
+        return AutoTokenizer.from_pretrained(model_name)
 
 
 @torch.no_grad()
@@ -39,6 +58,11 @@ def main() -> None:
     ckpt_paths = sorted(model_dir.glob("best_fold_*.pt"))
     if not ckpt_paths:
         raise FileNotFoundError(f"No checkpoints best_fold_*.pt found in {model_dir}")
+    if args.expected_folds > 0 and len(ckpt_paths) != args.expected_folds:
+        raise RuntimeError(
+            f"Expected {args.expected_folds} fold checkpoints in {model_dir}, found {len(ckpt_paths)}: "
+            f"{[p.name for p in ckpt_paths]}"
+        )
 
     first_ckpt = torch.load(ckpt_paths[0], map_location="cpu", weights_only=True)
     model_name = str(first_ckpt["model_name"])
@@ -48,11 +72,15 @@ def main() -> None:
 
     thresholds: dict[str, float] | None = None
     thresh_path = model_dir / "thresholds.json"
-    if not args.use_default_threshold and thresh_path.is_file():
+    if args.use_saved_thresholds and not args.use_default_threshold and thresh_path.is_file():
         thresholds = json.loads(thresh_path.read_text(encoding="utf-8"))
+        print(f"Loaded per-vertical thresholds from {thresh_path}: {thresholds}")
+    else:
+        print("Using default threshold tau=0.0 (use --use_saved_thresholds to opt into thresholds.json)")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tokenizer = AutoTokenizer.from_pretrained(model_name, local_files_only=True)
+    model_dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    tokenizer = _load_tokenizer(model_name)
     test_df = load_csv_strict(args.input)
 
     t_prep = time.time()
@@ -69,7 +97,7 @@ def main() -> None:
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         model = ModernBertPriceExtractor(model_name, from_config_only=True)
         model.load_state_dict(ckpt["model_state_dict"])
-        model = model.to(device=device, dtype=torch.bfloat16)
+        model = model.to(device=device, dtype=model_dtype)
         s_list, e_list, c_arr = predict_logits_for_records(
             model, records, tokenizer.pad_token_id, args.batch_size, device
         )

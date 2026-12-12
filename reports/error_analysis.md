@@ -1,8 +1,8 @@
 # Error Analysis — Этап 1 (`deepvk/RuModernBERT-base` 5-fold CV)
 
 **Модель**: `deepvk/RuModernBERT-base` (`max_length=1024`, `bf16`, `batch_size=8x4`, `lr=3e-5`, `epochs=4`, повертикальные веса лосса на всю вертикаль).  
-**Скрипт анализа**: [`src/analyze_errors.py`](file:///c:/Users/grish/ML/Avito_3/src/analyze_errors.py).  
-**Файлы предсказаний**: [`preds/rumodernbert_base_v1_oof.csv`](file:///c:/Users/grish/ML/Avito_3/preds/rumodernbert_base_v1_oof.csv), [`preds/rumodernbert_base_v1_val.csv`](file:///c:/Users/grish/ML/Avito_3/preds/rumodernbert_base_v1_val.csv).  
+**Скрипт анализа**: [`src/analyze_errors.py`](../src/analyze_errors.py).  
+**Файлы предсказаний**: [`preds/rumodernbert_base_v1_oof.csv`](../preds/rumodernbert_base_v1_oof.csv), [`preds/rumodernbert_base_v1_val.csv`](../preds/rumodernbert_base_v1_val.csv).  
 **Политика анти-утечек**: для `val.csv` приведены **исключительно агрегированные счётчики ошибок**; все текстовые примеры и разбор кейсов взяты только из OOF на `train.csv` (после дедупликации: `N = 19 863`).
 
 ---
@@ -134,8 +134,8 @@
 ## 6. Этап 2: Сравнительный анализ ошибок `RuModernBERT` vs `Qwen2.5-7B QLoRA (Fold 0)`
 
 **Модель**: `unsloth/Qwen2.5-7B-Instruct-bnb-4bit` (`r=16, alpha=32`, 1 эпоха, `batch_size=8x4`, `lr=2e-4`, `max_input_tokens=1024`, sliced `lm_head` только на токенах ответа).  
-**Скрипт сравнения**: [`src/eval_stage2_ensemble.py`](file:///c:/Users/grish/ML/Avito_3/src/eval_stage2_ensemble.py).  
-**Предсказания**: [`preds/qwen25_7b_qlora_v1_fold0_oof.csv`](file:///c:/Users/grish/ML/Avito_3/preds/qwen25_7b_qlora_v1_fold0_oof.csv), [`preds/qwen25_7b_qlora_v1_fold0_val.csv`](file:///c:/Users/grish/ML/Avito_3/preds/qwen25_7b_qlora_v1_fold0_val.csv).
+**Скрипт сравнения**: [`src/eval_stage2_ensemble.py`](../src/eval_stage2_ensemble.py).  
+**Предсказания**: [`preds/qwen25_7b_qlora_v1_fold0_oof.csv`](../preds/qwen25_7b_qlora_v1_fold0_oof.csv), [`preds/qwen25_7b_qlora_v1_fold0_val.csv`](../preds/qwen25_7b_qlora_v1_fold0_val.csv).
 
 ### 6.1. Сводная таблица (Fold 0 OOF `N=3 973` и честная `val.csv` `N=3 621`, агрегированно)
 
@@ -305,10 +305,10 @@
 ## 10. Этап 4.2: Исправления багов, полный 5-fold `Qwen3-8B` и 3-семейный ансамбль
 
 ### 10.1. Исправления по итогам ревью (все 21 юнит-тест зелёные)
-1. **Защита от частичного совпадения чисел** ([llm_utils.py](file:///c:/Users/grish/ML/Avito_3/src/llm_utils.py)): `_find_exact_span_digit_safe` в `postprocess_llm_output` запрещает совпадение подстроки, если слева или справа стоит цифра (`"2000"` внутри `"12000"` отклоняется как `hallucination_rejected`).
-2. **Разделение `p_lgb` gate и индивидуальных вероятностей** ([ensemble_stage3.py](file:///c:/Users/grish/ML/Avito_3/src/ensemble_stage3.py), [ensemble_stage4.py](file:///c:/Users/grish/ML/Avito_3/src/ensemble_stage4.py)): `p_lgb` управляет только бинарным порогом `price vs NONE`, а при выборе строки в `higher_conf` / `select_span_3family` используются реальные индивидуальные калиброванные вероятности моделей.
-3. **Исключение потерянных целей при `head+tail` обрезке** ([train_qwen_qlora.py](file:///c:/Users/grish/ML/Avito_3/src/train_qwen_qlora.py)): `drop_lost_targets=True` отфильтровал по `2–3` примера на фолд (`67–85` обрезанных чатов), где цена вырезалась из середины.
-4. **Стабильность на Windows + SHA256 кэш** ([run_qwen3_5fold.py](file:///c:/Users/grish/ML/Avito_3/src/run_qwen3_5fold.py)): `HF_DEACTIVATE_ASYNC_LOAD=1`, клонирование тензоров при резюме + атомарная запись `ckpt_tmp -> ckpt_latest`, кэширование `*_test.csv` с проверкой `.sha256.json`.
+1. **Защита от частичного совпадения чисел** ([llm_utils.py](../src/llm_utils.py)): `_find_exact_span_digit_safe` в `postprocess_llm_output` запрещает совпадение подстроки, если слева или справа стоит цифра (`"2000"` внутри `"12000"` отклоняется как `hallucination_rejected`).
+2. **Разделение `p_lgb` gate и индивидуальных вероятностей** ([ensemble_stage3.py](../src/ensemble_stage3.py), [ensemble_stage4.py](../src/ensemble_stage4.py)): `p_lgb` управляет только бинарным порогом `price vs NONE`, а при выборе строки в `higher_conf` / `select_span_3family` используются реальные индивидуальные калиброванные вероятности моделей.
+3. **Исключение потерянных целей при `head+tail` обрезке** ([train_qwen_qlora.py](../src/train_qwen_qlora.py)): `drop_lost_targets=True` отфильтровал по `2–3` примера на фолд (`67–85` обрезанных чатов), где цена вырезалась из середины.
+4. **Стабильность на Windows + SHA256 кэш** ([run_qwen3_5fold.py](../src/run_qwen3_5fold.py)): `HF_DEACTIVATE_ASYNC_LOAD=1`, клонирование тензоров при резюме + атомарная запись `ckpt_tmp -> ckpt_latest`, кэширование `*_test.csv` с проверкой `.sha256.json`.
 
 ### 10.2. Сравнение 5-fold семейств и строго вложенного 3-семейного ансамбля (`Nested-OOF N=19 863` и `val.csv N=3621`)
 

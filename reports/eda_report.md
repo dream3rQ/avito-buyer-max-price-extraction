@@ -1,7 +1,7 @@
 # Отчёт по разведочному анализу данных (EDA): Avito Buyer Max Price Extraction
 
 **Источник данных**: `data/train.csv`, `data/val.csv`, `data/test.csv` (строго read-only).  
-**Воспроизводимый скрипт**: [`src/eda.py`](file:///c:/Users/grish/ML/Avito_3/src/eda.py).  
+**Воспроизводимый скрипт**: [`src/eda.py`](../src/eda.py).  
 **Политика предотвращения утечек**: для `val.csv` и `test.csv` приведена только агрегированная статистика; все текстовые примеры диалогов и частные разборы взяты исключительно из `train.csv`.
 
 ---

@@ -3,10 +3,11 @@
 Combines all 3 model families (5f Qwen3-8B + 5f Qwen2.5-7B + 5f RuModernBERT):
 1. Strictly nested outer 5-fold CV: Platt scalers, LightGBM stacker, blend weights,
    and span tie-breakers are re-fitted inside each outer fold without any precomputed OOF leakage.
-2. Zero train-serve skew: excludes n_folds_agree; uses only symmetric 3-family features.
+2. Zero train-serve skew: excludes n_folds_agree; gates span indicators at p >= 0.50 symmetrically
+   across OOF, val, and test; and restricts active span voters to calibrated p >= 0.50.
 3. Clean separation of binary probability gate (p_lgb) and real calibrated individual
    probabilities (p_q3, p_q25, p_rmb) for majority span voting & tie-breaking.
-4. Persists trained stacker artifacts to models/ensemble_stage4/ and creates versioned
+4. Persists leak-free stacker artifacts to models/ensemble_stage4/ and creates versioned
    Stepik submissions with SHA256 metadata.json.
 """
 
@@ -28,11 +29,8 @@ from src.analyze_errors import classify_error, summarize_errors
 from src.data_utils import create_stratified_group_folds, deduplicate_train
 from src.ensemble_stage3 import (
     _fmt,
-    _logit,
-    _sigmoid,
     apply_platt_per_vertical,
     build_qwen_5fold_consensus,
-    compute_oof_platt,
     extract_dialogue_features,
     fit_platt_per_vertical,
     train_lgb_stacker,
@@ -73,6 +71,20 @@ def _is_boundary_pair(a: str, b: str) -> bool:
     return (a in b) or (b in a) or (bool(da) and da == db)
 
 
+def _majority_vote_with_prob_tiebreak(cands: list[tuple[str, str, float]]) -> str | None:
+    """Return majority span (>=2 votes), breaking ties by sum of calibrated probabilities."""
+    vote_counts: dict[str, int] = {}
+    vote_probs: dict[str, float] = {}
+    for _, sp, prob in cands:
+        vote_counts[sp] = vote_counts.get(sp, 0) + 1
+        vote_probs[sp] = vote_probs.get(sp, 0.0) + prob
+    best_cnt = max(vote_counts.values())
+    if best_cnt < 2:
+        return None
+    top_spans = [sp for sp, cnt in vote_counts.items() if cnt == best_cnt]
+    return max(top_spans, key=lambda sp: vote_probs[sp])
+
+
 def select_span_3family(
     span_q3: str,
     span_q25: str,
@@ -81,45 +93,40 @@ def select_span_3family(
     p_q25: float,
     p_rmb: float,
     rule: str = "q3_first",
+    active_thr: float = 0.50,
 ) -> str:
-    """Select final price span across 3 model families using majority voting + rule tie-breaking.
+    """Select final price span across 3 model families with zero train-serve skew.
 
-    - Majority vote: Qwen3 and Qwen2.5 always vote if non-NONE; RuModernBERT casts a
-      majority vote ONLY when p_rmb >= 0.50 (otherwise serves strictly as fallback when both LLMs say NONE).
-    - If 2 or 3 active voters agree on the exact same string -> that string wins.
-    - If all active candidates differ -> tie-breaker rule decides using real individual probs.
+    - Active voters: families with non-NONE span AND calibrated probability >= active_thr.
+      This prevents a low-confidence 1/5-fold best_span (p < 0.50) on val/test from
+      overriding a confident consensus family via q3_first.
+    - If >=2 active voters agree on the exact same string -> that string wins.
+    - If active voters disagree -> tie-breaker rule decides using real individual probs.
+    - If no family reaches active_thr (yet the meta-gate passed) -> fallback to all
+      non-NONE candidates using majority vote or highest individual probability.
     """
-    q3_ok = span_q3 not in ("", NONE_LABEL)
-    q25_ok = span_q25 not in ("", NONE_LABEL)
-    rmb_ok = span_rmb not in ("", NONE_LABEL)
+    all_cands: list[tuple[str, str, float]] = []
+    for fam, sp, prob in (
+        ("q3", span_q3, float(p_q3)),
+        ("q25", span_q25, float(p_q25)),
+        ("rmb", span_rmb, float(p_rmb)),
+    ):
+        if sp not in ("", NONE_LABEL):
+            all_cands.append((fam, sp, prob))
 
-    if not q3_ok and not q25_ok and not rmb_ok:
+    if not all_cands:
         return NONE_LABEL
-    if not q3_ok and not q25_ok:
-        return span_rmb
 
-    active_cands: list[tuple[str, str, float]] = []
-    if q3_ok:
-        active_cands.append(("q3", span_q3, float(p_q3)))
-    if q25_ok:
-        active_cands.append(("q25", span_q25, float(p_q25)))
-    if rmb_ok and float(p_rmb) >= 0.50:
-        active_cands.append(("rmb", span_rmb, float(p_rmb)))
-
+    active_cands = [c for c in all_cands if c[2] >= active_thr]
     if not active_cands:
-        # Both LLMs are NONE; p_rmb < 0.50 fallback if gate passed
-        return span_rmb if rmb_ok else NONE_LABEL
+        maj = _majority_vote_with_prob_tiebreak(all_cands)
+        if maj is not None:
+            return maj
+        return max(all_cands, key=lambda item: item[2])[1]
 
-    vote_counts: dict[str, int] = {}
-    for _, sp, _ in active_cands:
-        vote_counts[sp] = vote_counts.get(sp, 0) + 1
-
-    best_cnt = max(vote_counts.values())
-    if best_cnt >= 2:
-        # Unanimous 2/3 or 3/3 agreement
-        for sp, cnt in vote_counts.items():
-            if cnt == best_cnt:
-                return sp
+    maj = _majority_vote_with_prob_tiebreak(active_cands)
+    if maj is not None:
+        return maj
 
     if len(active_cands) == 1:
         return active_cands[0][1]
@@ -182,12 +189,21 @@ def build_stage4_meta_features(
     span_q25: np.ndarray,
     span_rmb: np.ndarray,
     meta_df: pd.DataFrame,
+    active_thr: float = 0.50,
 ) -> pd.DataFrame:
-    """Zero-skew symmetric meta-features across all 3 model families + dialogue features."""
+    """Zero-skew symmetric meta-features across all 3 model families + dialogue features.
+
+    Span presence and agreement features are gated symmetrically at p >= active_thr so
+    1-fold OOF and 5-fold val/test consensus share the exact same feature semantics.
+    """
     n = len(p_q3)
-    q3_ok = (span_q3 != NONE_LABEL).astype(np.int32)
-    q25_ok = (span_q25 != NONE_LABEL).astype(np.int32)
-    rmb_ok = (span_rmb != NONE_LABEL).astype(np.int32)
+    eff_q3 = np.where((span_q3 != NONE_LABEL) & (p_q3 >= active_thr), span_q3, NONE_LABEL)
+    eff_q25 = np.where((span_q25 != NONE_LABEL) & (p_q25 >= active_thr), span_q25, NONE_LABEL)
+    eff_rmb = np.where((span_rmb != NONE_LABEL) & (p_rmb >= active_thr), span_rmb, NONE_LABEL)
+
+    q3_ok = (eff_q3 != NONE_LABEL).astype(np.int32)
+    q25_ok = (eff_q25 != NONE_LABEL).astype(np.int32)
+    rmb_ok = (eff_rmb != NONE_LABEL).astype(np.int32)
 
     q3_eq_q25 = np.zeros(n, dtype=np.int32)
     q3_eq_rmb = np.zeros(n, dtype=np.int32)
@@ -198,9 +214,9 @@ def build_stage4_meta_features(
     bnd_q25_rmb = np.zeros(n, dtype=np.int32)
 
     for i in range(n):
-        s3 = str(span_q3[i])
-        s25 = str(span_q25[i])
-        sr = str(span_rmb[i])
+        s3 = str(eff_q3[i])
+        s25 = str(eff_q25[i])
+        sr = str(eff_rmb[i])
         e325 = s3 != NONE_LABEL and s3 == s25
         e3r = s3 != NONE_LABEL and s3 == sr
         e25r = s25 != NONE_LABEL and s25 == sr
@@ -542,7 +558,7 @@ def main() -> None:
         on="chat_id", how="left", validate="one_to_one",
     )
 
-    # 3. 5-fold Qwen3-8B consensus (OOF-fitted Platt + weighted span voting)
+    # 3. 5-fold Qwen3-8B consensus (full-OOF Platt for val/test transform only)
     y_bin_oof = (train_df["target"].to_numpy() != NONE_LABEL).astype(np.int32)
     vert_oof = train_df["vertical"].to_numpy()
     folds_oof = train_df["fold"].astype(int).to_numpy()
@@ -553,22 +569,22 @@ def main() -> None:
     l_q25_raw = q25_oof_aligned["log_odds"].astype(np.float64).to_numpy()
     l_rmb_raw = rmb_oof_aligned["score"].astype(np.float64).to_numpy()
 
-    _, _, q3_full_scalers = compute_oof_platt(l_q3_raw, y_bin_oof, vert_oof, folds_oof)
-    _, _, q25_full_scalers = compute_oof_platt(l_q25_raw, y_bin_oof, vert_oof, folds_oof)
-    _, _, rmb_full_scalers = compute_oof_platt(l_rmb_raw, y_bin_oof, vert_oof, folds_oof)
+    q3_sc = fit_platt_per_vertical(l_q3_raw, y_bin_oof, vert_oof)
+    q25_sc = fit_platt_per_vertical(l_q25_raw, y_bin_oof, vert_oof)
+    r_sc = fit_platt_per_vertical(l_rmb_raw, y_bin_oof, vert_oof)
 
-    q3_val_cons = build_qwen_5fold_consensus(q3_val_parts, val_df, q3_full_scalers, val_meta["n_buyer"].to_numpy(), 0.50)
-    q3_test_cons = build_qwen_5fold_consensus(q3_test_parts, test_df, q3_full_scalers, test_meta["n_buyer"].to_numpy(), 0.50)
+    q3_val_cons = build_qwen_5fold_consensus(q3_val_parts, val_df, q3_sc, val_meta["n_buyer"].to_numpy(), 0.50)
+    q3_test_cons = build_qwen_5fold_consensus(q3_test_parts, test_df, q3_sc, test_meta["n_buyer"].to_numpy(), 0.50)
     q3_val_cons.to_csv(preds_dir / "qwen3_8b_5fold_val.csv", index=False, encoding="utf-8", lineterminator="\n")
     save_submission(q3_test_cons[["chat_id", "target_price"]], preds_dir / "qwen3_8b_5fold_test.csv")
 
     q3_val_metrics = compute_macro_f1(val_df[["chat_id", "vertical", "target"]], q3_val_cons[["chat_id", "target_price"]])
     print(f"5-fold Qwen3-8B Consensus VAL (N={len(val_df)}): {_fmt(q3_val_metrics)}")
 
-    q25_val_cons = build_qwen_5fold_consensus(q25_val_parts, val_df, q25_full_scalers, val_meta["n_buyer"].to_numpy(), 0.50)
-    q25_test_cons = build_qwen_5fold_consensus(q25_test_parts, test_df, q25_full_scalers, test_meta["n_buyer"].to_numpy(), 0.50)
+    q25_val_cons = build_qwen_5fold_consensus(q25_val_parts, val_df, q25_sc, val_meta["n_buyer"].to_numpy(), 0.50)
+    q25_test_cons = build_qwen_5fold_consensus(q25_test_parts, test_df, q25_sc, test_meta["n_buyer"].to_numpy(), 0.50)
 
-    # 4. STRICTLY NESTED 5-Fold Outer CV for 3-Family Ensembles
+    # 4. STRICTLY NESTED 5-Fold Outer CV for 3-Family Ensembles (also yields leak-free stacker models)
     span_q3_oof = q3_oof_aligned["target_price"].to_numpy()
     span_q25_oof = q25_oof_aligned["target_price"].to_numpy()
     span_rmb_oof = rmb_oof_aligned["pred_span"].to_numpy()
@@ -581,6 +597,10 @@ def main() -> None:
     nested_lgb_tuned = np.empty(len(train_df), dtype=object)
     nested_p_lgb = np.zeros(len(train_df), dtype=np.float64)
     nested_p_q3_va = np.zeros(len(train_df), dtype=np.float64)
+    nested_p_q25_va = np.zeros(len(train_df), dtype=np.float64)
+    nested_p_rmb_va = np.zeros(len(train_df), dtype=np.float64)
+    full_lgb_models: list[lgb.LGBMClassifier] = []
+    feature_columns: list[str] = []
 
     for outer_k in range(5):
         tr = folds_oof != outer_k
@@ -591,6 +611,8 @@ def main() -> None:
         p_q25_tr, l_q25_tr, p_q25_va, l_q25_va = fit_nested_platt_block(l_q25_raw, y_bin_oof, vert_oof, folds_oof, tr, va)
         p_rmb_tr, l_rmb_tr, p_rmb_va, l_rmb_va = fit_nested_platt_block(l_rmb_raw, y_bin_oof, vert_oof, folds_oof, tr, va)
         nested_p_q3_va[va] = p_q3_va
+        nested_p_q25_va[va] = p_q25_va
+        nested_p_rmb_va[va] = p_rmb_va
 
         # (A) 3-Family Platt Linear Blend strictly nested
         cfg_pf = tune_3fam_decision_on_split(
@@ -610,7 +632,7 @@ def main() -> None:
             p_q3_va, p_q25_va, p_rmb_va, n_buyer_oof[va], cfg_pt, p_gate=None,
         )
 
-        # (B) 3-Family LightGBM Meta-Stacker strictly nested
+        # (B) 3-Family LightGBM Meta-Stacker strictly nested (saved directly for leak-free test inference)
         X_tr = build_stage4_meta_features(
             p_q3_tr, l_q3_tr, p_q25_tr, l_q25_tr, p_rmb_tr, l_rmb_tr,
             qa_margin_oof[tr], cls_logit_oof[tr],
@@ -623,6 +645,7 @@ def main() -> None:
             span_q3_oof[va], span_q25_oof[va], span_rmb_oof[va],
             train_meta[va],
         )
+        feature_columns = list(X_tr.columns)
 
         # Inner 4-fold OOF LightGBM inside tr to fit rule/threshold without leakage
         tr_folds_arr = folds_oof[tr]
@@ -634,6 +657,7 @@ def main() -> None:
             p_lgb_tr[in_va] = clf_in.predict_proba(X_tr[in_va])[:, 1]
 
         clf_outer = train_lgb_stacker(X_tr.reset_index(drop=True), y_bin_oof[tr], vert_oof[tr])
+        full_lgb_models.append(clf_outer)
         p_lgb_va = clf_outer.predict_proba(X_va)[:, 1]
         nested_p_lgb[va] = p_lgb_va
 
@@ -669,28 +693,11 @@ def main() -> None:
     print(f"  3-Family LGBM Fixed thr=0.50  : {_fmt(m_nest_lf)} | Nested LogLoss={log_loss(y_bin_oof, nested_p_lgb):.4f}")
     print(f"  3-Family LGBM Tuned thr       : {_fmt(m_nest_lt)}")
 
-    # 5. Fit full-OOF stacker artifacts on all 5 OOF folds and apply to val & test
-    p_q3_oof_f, l_q3_oof_f, q3_sc = compute_oof_platt(l_q3_raw, y_bin_oof, vert_oof, folds_oof)
-    p_q25_oof_f, l_q25_oof_f, q25_sc = compute_oof_platt(l_q25_raw, y_bin_oof, vert_oof, folds_oof)
-    p_r_oof_f, l_r_oof_f, r_sc = compute_oof_platt(l_rmb_raw, y_bin_oof, vert_oof, folds_oof)
-
-    X_full_oof = build_stage4_meta_features(
-        p_q3_oof_f, l_q3_oof_f, p_q25_oof_f, l_q25_oof_f, p_r_oof_f, l_r_oof_f,
-        qa_margin_oof, cls_logit_oof, span_q3_oof, span_q25_oof, span_rmb_oof, train_meta,
-    )
-    p_lgb_full_oof = np.zeros(len(train_df), dtype=np.float64)
-    full_lgb_models: list[lgb.LGBMClassifier] = []
-    for k in range(5):
-        tr = folds_oof != k
-        va = folds_oof == k
-        clf_k = train_lgb_stacker(X_full_oof[tr].reset_index(drop=True), y_bin_oof[tr], vert_oof[tr])
-        p_lgb_full_oof[va] = clf_k.predict_proba(X_full_oof[va])[:, 1]
-        full_lgb_models.append(clf_k)
-
-    full_cfg_pf = tune_3fam_decision_on_split(targets_oof, vert_oof, span_q3_oof, span_q25_oof, span_rmb_oof, p_q3_oof_f, p_q25_oof_f, p_r_oof_f, n_buyer_oof, False, None)
-    full_cfg_pt = tune_3fam_decision_on_split(targets_oof, vert_oof, span_q3_oof, span_q25_oof, span_rmb_oof, p_q3_oof_f, p_q25_oof_f, p_r_oof_f, n_buyer_oof, True, None)
-    full_cfg_lf = tune_3fam_decision_on_split(targets_oof, vert_oof, span_q3_oof, span_q25_oof, span_rmb_oof, p_q3_oof_f, p_q25_oof_f, p_r_oof_f, n_buyer_oof, False, p_lgb_full_oof)
-    full_cfg_lt = tune_3fam_decision_on_split(targets_oof, vert_oof, span_q3_oof, span_q25_oof, span_rmb_oof, p_q3_oof_f, p_q25_oof_f, p_r_oof_f, n_buyer_oof, True, p_lgb_full_oof)
+    # 5. Fit final decision rules on leak-free nested OOF probs and apply to val & test
+    full_cfg_pf = tune_3fam_decision_on_split(targets_oof, vert_oof, span_q3_oof, span_q25_oof, span_rmb_oof, nested_p_q3_va, nested_p_q25_va, nested_p_rmb_va, n_buyer_oof, False, None)
+    full_cfg_pt = tune_3fam_decision_on_split(targets_oof, vert_oof, span_q3_oof, span_q25_oof, span_rmb_oof, nested_p_q3_va, nested_p_q25_va, nested_p_rmb_va, n_buyer_oof, True, None)
+    full_cfg_lf = tune_3fam_decision_on_split(targets_oof, vert_oof, span_q3_oof, span_q25_oof, span_rmb_oof, nested_p_q3_va, nested_p_q25_va, nested_p_rmb_va, n_buyer_oof, False, nested_p_lgb)
+    full_cfg_lt = tune_3fam_decision_on_split(targets_oof, vert_oof, span_q3_oof, span_q25_oof, span_rmb_oof, nested_p_q3_va, nested_p_q25_va, nested_p_rmb_va, n_buyer_oof, True, nested_p_lgb)
 
     # Calibrate val/test features cleanly
     v_val = val_df["vertical"].to_numpy()
@@ -741,7 +748,6 @@ def main() -> None:
         print(f"  {name}: {_fmt(mv)}")
 
     # Select winning strategy STRICTLY by Nested-OOF Macro-F1 under fixed thr=0.50 policy
-    # (Tuned variants above remain logged for diagnostics only; threshold tuning overfits train->val prior shift in Services.)
     candidates = [
         ("platt_3fam_fixed", float(m_nest_pf["macro_f1"]), val_pf, full_cfg_pf, None, None),
         ("lgb_3fam_fixed", float(m_nest_lf["macro_f1"]), val_lf, full_cfg_lf, p_lgb_val, p_lgb_test),
@@ -775,7 +781,7 @@ def main() -> None:
                 "selected_strategy": best_name,
                 "nested_oof_macro_f1": best_nested_f1,
                 "per_vertical_config": best_cfg,
-                "feature_columns": list(X_full_oof.columns),
+                "feature_columns": feature_columns,
             },
             f,
             ensure_ascii=False,
@@ -834,7 +840,7 @@ def main() -> None:
     # 7. Diagnostics: Top LGBM features, Val error breakdown, fixed vs broken, Oracle candidates
     print("\n=== Top 12 Stage 4 LightGBM Meta-Features ===")
     imp = np.mean([m.feature_importances_ for m in full_lgb_models], axis=0)
-    for fname, val_imp in sorted(zip(X_full_oof.columns, imp), key=lambda x: -x[1])[:12]:
+    for fname, val_imp in sorted(zip(feature_columns, imp), key=lambda x: -x[1])[:12]:
         print(f"  {fname:<24s}: {val_imp:.1f}")
 
     print("\n=== Val Error Analysis Breakdown ===")
@@ -854,7 +860,6 @@ def main() -> None:
         print(f"\n--- {lbl} ---")
         print(summarize_errors(edf, lbl).to_string(index=False))
 
-    # Fixed vs Broken per vertical vs Stage 3 2-Family LGB & vs Qwen3 5f
     t_val_arr = val_df["target"].to_numpy()
     s3_arr = s3_ens_val["target_price"].to_numpy()
     q3_arr = q3_val_cons["target_price"].to_numpy()
@@ -867,7 +872,6 @@ def main() -> None:
         brk_q3 = int(np.sum(vm & (best_val_preds != t_val_arr) & (q3_arr == t_val_arr)))
         print(f"  {v:<9s}: vs Stage3_2Fam (+{fix_s3} / -{brk_s3} = {fix_s3-brk_s3:+d}) | vs Qwen3_5f (+{fix_q3} / -{brk_q3} = {fix_q3-brk_q3:+d})")
 
-    # Oracle candidate analysis on remaining val errors
     rem_err = best_val_preds != t_val_arr
     oracle_hit = (
         (span_q3_val == t_val_arr)

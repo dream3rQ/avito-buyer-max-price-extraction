@@ -21,10 +21,28 @@ SYSTEM_PROMPT = (
 _SURROGATE_RE = re.compile(r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})")
 _SINGLE_U_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 _IMAGE_PLACEHOLDER = "<IMAGE>"
+_LEADING_PREPOSITIONS = ("за ", "до ", "максимум ", "около ", "бюджет ", "по ")
 
 
 def _is_ctrl_char(ch: str) -> bool:
     return ch in ("\n", "\r", "\x1d") or unicodedata.category(ch) == "Cc"
+
+
+def _boundaries_ok(text: str, pos: int, end_pos: int, query: str) -> bool:
+    """Prevent partial-number ('2000' in '12000') and partial-word ('сто' in 'настоящий') matches."""
+    if pos > 0:
+        prev_ch = text[pos - 1]
+        if query[0].isdigit() and prev_ch.isdigit():
+            return False
+        if query[0].isalpha() and prev_ch.isalpha():
+            return False
+    if end_pos < len(text):
+        next_ch = text[end_pos]
+        if query[-1].isdigit() and next_ch.isdigit():
+            return False
+        if query[-1].isalpha() and next_ch.isalpha():
+            return False
+    return True
 
 
 def decode_escaped_for_llm(text: str) -> str:
@@ -151,9 +169,7 @@ def _find_case_ws_normalized_span(orig_text: str, query: str) -> str | None:
     best_slice: str | None = None
     while pos != -1:
         end_pos = pos + q_len
-        before_ok = pos == 0 or not (q_norm[0].isdigit() and norm_str[pos - 1].isdigit())
-        after_ok = end_pos == len(norm_str) or not (q_norm[-1].isdigit() and norm_str[end_pos].isdigit())
-        if before_ok and after_ok:
+        if _boundaries_ok(norm_str, pos, end_pos, q_norm):
             orig_s = orig_positions[pos]
             orig_e = orig_positions[end_pos - 1] + 1
             cand = orig_text[orig_s:orig_e].strip()
@@ -164,7 +180,7 @@ def _find_case_ws_normalized_span(orig_text: str, query: str) -> str | None:
 
 
 def _find_exact_span_digit_safe(msgs: list[dict[str, Any]], query: str) -> tuple[int, int, int] | None:
-    """Find exact substring in messages while forbidding partial-number boundary matches."""
+    """Find exact substring in messages while forbidding partial-number and partial-word matches."""
     if not query:
         return None
     for side_val in (False, True):
@@ -176,9 +192,7 @@ def _find_exact_span_digit_safe(msgs: list[dict[str, Any]], query: str) -> tuple
             pos = text.find(query)
             while pos != -1:
                 end_pos = pos + len(query)
-                before_ok = pos == 0 or not (query[0].isdigit() and text[pos - 1].isdigit())
-                after_ok = end_pos == len(text) or not (query[-1].isdigit() and text[end_pos].isdigit())
-                if before_ok and after_ok:
+                if _boundaries_ok(text, pos, end_pos, query):
                     best = (msg_idx, pos, end_pos)
                 pos = text.find(query, pos + 1)
         if best is not None:
@@ -207,18 +221,23 @@ def postprocess_llm_output(raw_pred: str, payload_json: str) -> tuple[str, str]:
     if first_line.upper() == NONE_LABEL or stripped_wrap.upper() == NONE_LABEL:
         return NONE_LABEL, "none"
 
-    # Strip accidental trailing '?' and leading prepositions ("за ", "до ", etc.) per task rules
+    # Strip accidental trailing '?' and stacked leading prepositions ("максимум до ", "за ", etc.)
     def _strip_rules(s: str) -> str:
         cur = s.rstrip("?").strip()
-        for pref in ("за ", "до ", "максимум ", "около ", "бюджет ", "по "):
-            if cur.lower().startswith(pref):
-                cur = cur[len(pref) :].strip()
-                break
-        return cur
+        changed = True
+        while changed:
+            changed = False
+            low = cur.lower()
+            for pref in _LEADING_PREPOSITIONS:
+                if low.startswith(pref):
+                    cur = cur[len(pref) :].strip()
+                    changed = True
+                    break
+        return cur.rstrip("?").strip()
 
     cleaned_cands = [_strip_rules(first_line), _strip_rules(stripped_wrap), first_line, stripped_wrap]
 
-    # 1. Exact substring check with digit-boundary guard
+    # 1. Exact substring check with digit + alpha boundary guard
     for cand in dict.fromkeys(c for c in cleaned_cands if c):
         hit = _find_exact_span_digit_safe(msgs, cand)
         if hit is not None:

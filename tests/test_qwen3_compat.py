@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import torch
 
 from src.llm_utils import build_chat_messages
@@ -12,6 +13,7 @@ from src.train_qwen_qlora import get_none_first_token_ids, load_qwen_qlora_model
 MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "base_qwen3_8b_4bit"
 
 
+@pytest.mark.skipif(not MODEL_DIR.exists(), reason="Local Qwen3-8B weights not present")
 def test_qwen3_none_tokenization_and_special_tokens() -> None:
     from transformers import AutoTokenizer
 
@@ -33,6 +35,7 @@ def test_qwen3_none_tokenization_and_special_tokens() -> None:
     )
 
 
+@pytest.mark.skipif(not MODEL_DIR.exists(), reason="Local Qwen3-8B weights not present")
 def test_qwen3_disable_thinking_template_and_generation() -> None:
     from transformers import AutoTokenizer
 

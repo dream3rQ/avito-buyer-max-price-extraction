@@ -80,9 +80,11 @@ $$
 │   ├── ensemble_stage5.py             # Строго вложенный 4-семейный ансамбль (Avibe + Q3 + Q2.5 + RMB)
 │   ├── judge_stage6.py                # Опциональная абляция: локальный LLM-судья (LM Studio API)
 │   ├── infer_stage4_from_artifacts.py # Инференс Stage 4 из сохранённых Platt/LightGBM артефактов
+│   ├── infer_stage5_from_artifacts.py # Инференс Stage 5 из сохранённых Platt/LightGBM артефактов
 │   ├── predict.py                     # Standalone-инференс RuModernBERT
 │   ├── eda.py                         # Воспроизводимый скрипт EDA
-│   └── analyze_errors.py              # Декомпозиция ошибок (FP / FN / Boundary / WrongPrice)
+│   ├── analyze_errors.py              # Декомпозиция ошибок (FP / FN / Boundary / WrongPrice)
+│   └── ...                            # Вспомогательные абляции/бенчмарки (download_model.py, bench_qwen3_vram.py, eval_*.py)
 ├── tests/                             # Юнит-тесты метрики, выравнивания спанов, постпроцессинга и ансамбля
 ├── reports/
 │   ├── eda_report.md                  # Отчёт EDA
@@ -137,4 +139,7 @@ python -m src.ensemble_stage4
 # Этап 5: 5-fold AvitoTech/avibe QLoRA + 4-семейный мета-ансамбль (Stepik 0.93542)
 python -m src.run_avibe_5fold
 python -m src.ensemble_stage5
+
+# Быстрый инференс Stage 5 из сохранённых артефактов (models/ensemble_stage5/)
+python -m src.infer_stage5_from_artifacts --strategy lgb_4fam
 ```

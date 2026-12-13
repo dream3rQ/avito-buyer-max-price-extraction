@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from src.ensemble_stage3 import apply_platt_blend_predictions
 from src.ensemble_stage4 import select_span_3family
+from src.ensemble_stage5 import repostprocess_llm_df, select_span_nfamily
 from src.metrics import NONE_LABEL
 from src.run_qwen3_5fold import is_cached_test_valid, write_test_cache_metadata
 
@@ -75,3 +78,79 @@ def test_sha256_cache_validation(tmp_path: Path) -> None:
     # Mutate input file -> cache must invalidate immediately
     in_csv.write_text("chat_id,vertical,payload\n2,Goods,[]\n", encoding="utf-8")
     assert is_cached_test_valid(pred_csv, in_csv) is False
+
+
+def test_select_span_nfamily_4family_voting_and_rules() -> None:
+    # 1. Active majority (2+ families >= 0.50 agreeing) beats single higher prob
+    assert (
+        select_span_nfamily(
+            [("avibe", "500", 0.92), ("q3", "600", 0.65), ("q25", "600", 0.60), ("rmb", "700", 0.70)],
+            rule="primary_first",
+        )
+        == "600"
+    )
+
+    # 2. 2-vs-2 tie -> broken by higher sum of calibrated probabilities
+    assert (
+        select_span_nfamily(
+            [("avibe", "500", 0.60), ("q3", "500", 0.62), ("q25", "600", 0.85), ("rmb", "600", 0.80)],
+            rule="primary_first",
+        )
+        == "600"
+    )
+
+    # 3. Family below active_thr=0.50 is ignored when at least one family >= 0.50
+    assert (
+        select_span_nfamily(
+            [("avibe", "500", 0.70), ("q3", "600", 0.45), ("q25", "600", 0.40), ("rmb", "NONE", 0.20)],
+            rule="primary_first",
+        )
+        == "500"
+    )
+
+    # 4. Fallback when meta-gate fired but NO family reached active_thr=0.50
+    assert (
+        select_span_nfamily(
+            [("avibe", "500", 0.45), ("q3", "600", 0.40), ("q25", "600", 0.35), ("rmb", "NONE", 0.10)],
+            rule="primary_first",
+        )
+        == "600"
+    )
+
+    # 5. All active candidates differ -> tie-breaker rule applies
+    disjoint = [("avibe", "500", 0.62), ("q3", "600", 0.71), ("q25", "700", 0.91), ("rmb", "800", 0.65)]
+    assert select_span_nfamily(disjoint, rule="primary_first") == "500"
+    assert select_span_nfamily(disjoint, rule="higher_conf") == "700"
+    assert select_span_nfamily(disjoint, rule="hybrid_boundary") == "500"
+
+    # Boundary conflict -> hybrid_boundary delegates to higher_conf
+    bnd = [("avibe", "27", 0.75), ("q3", "35", 0.60), ("q25", "NONE", 0.10), ("rmb", "27+ ку", 0.90)]
+    assert select_span_nfamily(bnd, rule="hybrid_boundary") == "27+ ку"
+
+    # 6. All NONE -> NONE
+    assert (
+        select_span_nfamily(
+            [("avibe", "NONE", 0.1), ("q3", "NONE", 0.1), ("q25", "NONE", 0.1), ("rmb", "NONE", 0.1)],
+            rule="primary_first",
+        )
+        == NONE_LABEL
+    )
+
+
+def test_repostprocess_llm_df_rejects_partial_number_and_preserves_valid() -> None:
+    source_df = pd.DataFrame(
+        [
+            {"chat_id": "1", "payload": json.dumps([{"side": False, "text": "За 12000 руб возьму"}], ensure_ascii=False)},
+            {"chat_id": "2", "payload": json.dumps([{"side": False, "text": "За 12,5к заберу?"}], ensure_ascii=False)},
+        ]
+    )
+    pred_df = pd.DataFrame(
+        [
+            {"chat_id": "1", "raw_pred": "2000", "target_price": "2000", "match_mode": "exact_buyer"},
+            {"chat_id": "2", "raw_pred": "12,5к", "target_price": "12,5к", "match_mode": "exact_buyer"},
+        ]
+    )
+    cleaned, changed = repostprocess_llm_df(pred_df, source_df)
+    assert changed == 1
+    assert cleaned["target_price"].tolist() == [NONE_LABEL, "12,5к"]
+    assert cleaned["match_mode"].tolist() == ["hallucination_rejected", "exact_buyer"]
